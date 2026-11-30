@@ -18,6 +18,9 @@ jobs:
       (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude')) ||
       (github.event_name == 'issues' && (contains(github.event.issue.body, '@claude') || contains(github.event.issue.title, '@claude')))
     runs-on: ubuntu-latest
+    concurrency:
+      group: claude-${{ github.event.issue.number || github.event.pull_request.number }}
+      cancel-in-progress: false
     permissions:
       contents: write
       pull-requests: write
@@ -30,7 +33,22 @@ jobs:
         with:
           fetch-depth: 1
 
+      - name: Skip if this issue already has an open Claude PR
+        id: guard
+        if: github.event_name != 'pull_request_review' && github.event_name != 'pull_request_review_comment' && github.event.issue.pull_request == null
+        env:
+          GH_TOKEN: ${{ github.token }}
+          N: ${{ github.event.issue.number }}
+        run: |
+          pr=$(gh pr list -R "$GITHUB_REPOSITORY" --state open --limit 200 --json number,headRefName \
+            --jq "[.[] | select(.headRefName | startswith(\"claude/issue-$N-\"))][0].number // empty")
+          if [ -n "$pr" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "Not started: issue #$N already has an open Claude PR (#$pr). Ask for the change on PR #$pr instead of on this issue, so no duplicate PR is opened."
+          fi
+
       - name: Run Claude Code
+        if: steps.guard.outputs.skip != 'true'
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
